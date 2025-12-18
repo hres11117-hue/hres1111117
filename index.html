@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SNAKE.io Mega Edition</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #1a1a1a;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            color: white;
+            touch-action: none;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            z-index: 10;
+            pointer-events: none;
+        }
+
+        #score-board {
+            background: rgba(0, 0, 0, 0.6);
+            padding: 15px;
+            border-radius: 10px;
+            backdrop-filter: blur(5px);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+        }
+
+        #minimap-container {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 150px;
+            height: 150px;
+            background: rgba(0, 0, 0, 0.5);
+            border: 2px solid #555;
+            border-radius: 5px;
+            z-index: 10;
+        }
+
+        #minimap {
+            width: 100%;
+            height: 100%;
+        }
+
+        #game-over {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(0, 0, 0, 0.9);
+            padding: 40px;
+            border-radius: 20px;
+            text-align: center;
+            display: none;
+            z-index: 100;
+            border: 2px solid #ff4444;
+        }
+
+        button {
+            background: #4CAF50;
+            border: none;
+            color: white;
+            padding: 10px 25px;
+            font-size: 18px;
+            border-radius: 5px;
+            cursor: pointer;
+            margin-top: 20px;
+            pointer-events: auto;
+        }
+
+        button:hover {
+            background: #45a049;
+        }
+
+        #joystick-container {
+            position: absolute;
+            bottom: 40px;
+            left: 40px;
+            width: 120px;
+            height: 120px;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 50%;
+            display: none; /* 僅在觸控裝置顯示 */
+        }
+
+        @media (max-width: 768px) {
+            #joystick-container { display: block; }
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <div id="score-board">
+            <div style="font-size: 24px; font-weight: bold; color: #4CAF50;">SNAKE.io MEGA</div>
+            <div id="score">長度: 10</div>
+            <div id="ai-count">對手: 20</div>
+            <div id="status" style="color: #aaa; font-size: 12px; margin-top: 5px;">滑鼠控制方向 / 空白鍵加速</div>
+        </div>
+    </div>
+
+    <div id="minimap-container">
+        <canvas id="minimap"></canvas>
+    </div>
+
+    <div id="game-over">
+        <h1 style="color: #ff4444;">你輸了！</h1>
+        <p id="final-score">最終長度: 0</p>
+        <button onclick="resetGame()">重新開始</button>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const miniCanvas = document.getElementById('minimap');
+        const miniCtx = miniCanvas.getContext('2d');
+
+        // 遊戲常數
+        const WORLD_SIZE = 5000; // 超大地圖
+        const AI_COUNT = 20;
+        const FOOD_COUNT = 800;
+        const BOMB_COUNT = 10;
+        const INITIAL_SNAKE_LENGTH = 10;
+        const SEGMENT_DISTANCE = 15;
+        const HIDDEN_ZONE = { x: 4500, y: 4500, size: 400 };
+
+        let camera = { x: 0, y: 0 };
+        let player;
+        let snakes = [];
+        let foods = [];
+        let bombs = [];
+        let particles = [];
+        let isGameOver = false;
+
+        // 輸入狀態
+        let mouse = { x: 0, y: 0 };
+        let isBoosting = false;
+
+        class Particle {
+            constructor(x, y, color) {
+                this.x = x;
+                this.y = y;
+                this.color = color;
+                this.vx = (Math.random() - 0.5) * 10;
+                this.vy = (Math.random() - 0.5) * 10;
+                this.life = 1.0;
+            }
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.life -= 0.02;
+            }
+            draw() {
+                ctx.globalAlpha = this.life;
+                ctx.fillStyle = this.color;
+                ctx.beginPath();
+                ctx.arc(this.x - camera.x, this.y - camera.y, 3, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.globalAlpha = 1.0;
+            }
+        }
+
+        class Snake {
+            constructor(x, y, color, name, isAI = true) {
+                this.segments = [];
+                for (let i = 0; i < INITIAL_SNAKE_LENGTH; i++) {
+                    this.segments.push({ x: x, y: y + i * SEGMENT_DISTANCE });
+                }
+                this.color = color;
+                this.name = name;
+                this.angle = Math.random() * Math.PI * 2;
+                this.speed = 3;
+                this.isAI = isAI;
+                this.isDead = false;
+                this.radius = 12;
+                this.score = INITIAL_SNAKE_LENGTH;
+                this.boostTimer = 0;
+            }
+
+            update() {
+                if (this.isDead) return;
+
+                let currentSpeed = this.speed;
+                if (this.isBoosting && this.segments.length > 5) {
+                    currentSpeed *= 2;
+                    if (Date.now() % 5 === 0) {
+                        this.score -= 0.05;
+                        if (this.segments.length > Math.floor(this.score)) {
+                            this.segments.pop();
+                        }
+                    }
+                }
+
+                // AI 行為邏輯
+                if (this.isAI) {
+                    this.handleAI();
+                } else {
+                    // 玩家轉向
+                    let targetAngle = Math.atan2(mouse.y - canvas.height / 2, mouse.x - canvas.width / 2);
+                    let diff = targetAngle - this.angle;
+                    while (diff < -Math.PI) diff += Math.PI * 2;
+                    while (diff > Math.PI) diff -= Math.PI * 2;
+                    this.angle += diff * 0.1;
+                    this.isBoosting = isBoosting;
+                }
+
+                // 移動頭部
+                let head = this.segments[0];
+                let nextX = head.x + Math.cos(this.angle) * currentSpeed;
+                let nextY = head.y + Math.sin(this.angle) * currentSpeed;
+
+                // 邊界檢查
+                if (nextX < 0 || nextX > WORLD_SIZE || nextY < 0 || nextY > WORLD_SIZE) {
+                    this.die();
+                    return;
+                }
+
+                // 更新身體位置
+                let newHead = { x: nextX, y: nextY };
+                this.segments.unshift(newHead);
+                
+                // 根據當前 score 決定長度
+                if (this.segments.length > Math.floor(this.score)) {
+                    this.segments.pop();
+                }
+
+                this.checkCollisions();
+            }
+
+            handleAI() {
+                // 尋找最近的食物或躲避炸彈
+                let head = this.segments[0];
+                
+                // 1. 躲避炸彈
+                for (let bomb of bombs) {
+                    let dist = Math.hypot(head.x - bomb.x, head.y - bomb.y);
+                    if (dist < 150) {
+                        let escapeAngle = Math.atan2(head.y - bomb.y, head.x - bomb.x);
+                        this.angle = escapeAngle;
+                        return;
+                    }
+                }
+
+                // 2. 隨機游走或追逐食物 (簡化版)
+                if (Math.random() < 0.02) {
+                    this.angle += (Math.random() - 0.5);
+                }
+            }
+
+            checkCollisions() {
+                let head = this.segments[0];
+
+                // 1. 吃食物
+                for (let i = foods.length - 1; i >= 0; i--) {
+                    let f = foods[i];
+                    let dist = Math.hypot(head.x - f.x, head.y - f.y);
+                    if (dist < this.radius + f.r) {
+                        this.score += f.value;
+                        foods.splice(i, 1);
+                        spawnFood();
+                    }
+                }
+
+                // 2. 撞炸彈
+                for (let b of bombs) {
+                    let dist = Math.hypot(head.x - b.x, head.y - b.y);
+                    if (dist < this.radius + 15) {
+                        this.die();
+                        return;
+                    }
+                }
+
+                // 3. 撞其他蛇
+                for (let s of snakes) {
+                    if (s === this || s.isDead) continue;
+                    for (let i = 0; i < s.segments.length; i++) {
+                        // AI 比較笨，不檢查自己撞別人，只檢查別人撞自己
+                        let seg = s.segments[i];
+                        let dist = Math.hypot(head.x - seg.x, head.y - seg.y);
+                        if (dist < this.radius + s.radius - 2) {
+                            this.die();
+                            return;
+                        }
+                    }
+                }
+            }
+
+            die() {
+                this.isDead = true;
+                // 死亡後化為食物
+                for (let i = 0; i < this.segments.length; i += 2) {
+                    foods.push({
+                        x: this.segments[i].x,
+                        y: this.segments[i].y,
+                        r: 5 + Math.random() * 5,
+                        color: this.color,
+                        value: 1
+                    });
+                }
+                // 爆炸特效
+                for (let i = 0; i < 20; i++) {
+                    particles.push(new Particle(this.segments[0].x, this.segments[0].y, this.color));
+                }
+
+                if (!this.isAI) {
+                    isGameOver = true;
+                    document.getElementById('game-over').style.display = 'block';
+                    document.getElementById('final-score').innerText = `最終長度: ${Math.floor(this.score)}`;
+                }
+            }
+
+            draw() {
+                if (this.isDead) return;
+
+                ctx.save();
+                ctx.shadowBlur = 10;
+                ctx.shadowColor = this.color;
+                
+                // 繪製身體
+                for (let i = this.segments.length - 1; i >= 0; i--) {
+                    let seg = this.segments[i];
+                    // 只繪製在鏡頭範圍內的
+                    if (seg.x < camera.x - 100 || seg.x > camera.x + canvas.width + 100 ||
+                        seg.y < camera.y - 100 || seg.y > camera.y + canvas.height + 100) continue;
+
+                    let size = this.radius * (1 - i / (this.segments.length * 2));
+                    ctx.fillStyle = this.color;
+                    ctx.beginPath();
+                    ctx.arc(seg.x - camera.x, seg.y - camera.y, size, 0, Math.PI * 2);
+                    ctx.fill();
+                    
+                    // 裝飾紋路
+                    if (i % 3 === 0) {
+                        ctx.fillStyle = 'rgba(255,255,255,0.3)';
+                        ctx.beginPath();
+                        ctx.arc(seg.x - camera.x, seg.y - camera.y, size * 0.5, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+                }
+
+                // 繪製頭部眼睛
+                let head = this.segments[0];
+                ctx.fillStyle = 'white';
+                let eyeDist = 6;
+                let eyeSize = 4;
+                // 左眼
+                ctx.beginPath();
+                ctx.arc(
+                    head.x - camera.x + Math.cos(this.angle - 0.5) * eyeDist,
+                    head.y - camera.y + Math.sin(this.angle - 0.5) * eyeDist,
+                    eyeSize, 0, Math.PI * 2
+                );
+                ctx.fill();
+                // 右眼
+                ctx.beginPath();
+                ctx.arc(
+                    head.x - camera.x + Math.cos(this.angle + 0.5) * eyeDist,
+                    head.y - camera.y + Math.sin(this.angle + 0.5) * eyeDist,
+                    eyeSize, 0, Math.PI * 2
+                );
+                ctx.fill();
+
+                ctx.restore();
+
+                // 顯示名字
+                ctx.fillStyle = "white";
+                ctx.font = "12px Arial";
+                ctx.textAlign = "center";
+                ctx.fillText(this.name, head.x - camera.x, head.y - camera.y - 25);
+            }
+        }
+
+        function spawnFood() {
+            foods.push({
+                x: Math.random() * WORLD_SIZE,
+                y: Math.random() * WORLD_SIZE,
+                r: 3 + Math.random() * 4,
+                color: `hsl(${Math.random() * 360}, 70%, 60%)`,
+                value: 0.5
+            });
+        }
+
+        function init() {
+            resize();
+            resetGame();
+            animate();
+        }
+
+        function resetGame() {
+            isGameOver = false;
+            document.getElementById('game-over').style.display = 'none';
+            
+            // 隨機玩家位置 (遠離邊界)
+            player = new Snake(2500, 2500, '#00ffcc', '你', false);
+            snakes = [player];
+
+            // 增加 AI
+            const names = ["霸主", "小可愛", "閃電俠", "終結者", "Python", "大胃王", "影之蛇", "無敵", "獵人", "貪食"];
+            for (let i = 0; i < AI_COUNT; i++) {
+                let x = Math.random() * (WORLD_SIZE - 400) + 200;
+                let y = Math.random() * (WORLD_SIZE - 400) + 200;
+                let color = `hsl(${Math.random() * 360}, 80%, 50%)`;
+                let name = names[i % names.length] + (Math.floor(i / 10) || "");
+                snakes.push(new Snake(x, y, color, name, true));
+            }
+
+            // 增加食物
+            foods = [];
+            for (let i = 0; i < FOOD_COUNT; i++) spawnFood();
+
+            // 隱藏區域食物補給 (超多食物)
+            for (let i = 0; i < 200; i++) {
+                foods.push({
+                    x: HIDDEN_ZONE.x + Math.random() * HIDDEN_ZONE.size,
+                    y: HIDDEN_ZONE.y + Math.random() * HIDDEN_ZONE.size,
+                    r: 6,
+                    color: '#ffdd00',
+                    value: 2
+                });
+            }
+
+            // 增加炸彈
+            bombs = [];
+            for (let i = 0; i < BOMB_COUNT; i++) {
+                bombs.push({
+                    x: Math.random() * (WORLD_SIZE - 400) + 200,
+                    y: Math.random() * (WORLD_SIZE - 400) + 200
+                });
+            }
+        }
+
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+            miniCanvas.width = 150;
+            miniCanvas.height = 150;
+        }
+
+        function drawGrid() {
+            ctx.strokeStyle = '#333';
+            ctx.lineWidth = 1;
+            const step = 100;
+            
+            let startX = Math.floor(camera.x / step) * step;
+            let startY = Math.floor(camera.y / step) * step;
+
+            for (let x = startX; x < camera.x + canvas.width; x += step) {
+                ctx.beginPath();
+                ctx.moveTo(x - camera.x, 0);
+                ctx.lineTo(x - camera.x, canvas.height);
+                ctx.stroke();
+            }
+            for (let y = startY; y < camera.y + canvas.height; y += step) {
+                ctx.beginPath();
+                ctx.moveTo(0, y - camera.y);
+                ctx.lineTo(canvas.width, y - camera.y);
+                ctx.stroke();
+            }
+
+            // 繪製地圖邊界
+            ctx.strokeStyle = '#ff0000';
+            ctx.lineWidth = 5;
+            ctx.strokeRect(-camera.x, -camera.y, WORLD_SIZE, WORLD_SIZE);
+
+            // 繪製隱藏區域提示 (淡色)
+            ctx.fillStyle = 'rgba(100, 0, 255, 0.1)';
+            ctx.fillRect(HIDDEN_ZONE.x - camera.x, HIDDEN_ZONE.y - camera.y, HIDDEN_ZONE.size, HIDDEN_ZONE.size);
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+            ctx.strokeRect(HIDDEN_ZONE.x - camera.x, HIDDEN_ZONE.y - camera.y, HIDDEN_ZONE.size, HIDDEN_ZONE.size);
+        }
+
+        function drawMinimap() {
+            miniCtx.clearRect(0, 0, 150, 150);
+            const scale = 150 / WORLD_SIZE;
+
+            // 隱藏區
+            miniCtx.fillStyle = 'rgba(100, 0, 255, 0.3)';
+            miniCtx.fillRect(HIDDEN_ZONE.x * scale, HIDDEN_ZONE.y * scale, HIDDEN_ZONE.size * scale, HIDDEN_ZONE.size * scale);
+
+            // 炸彈
+            miniCtx.fillStyle = 'red';
+            bombs.forEach(b => {
+                miniCtx.beginPath();
+                miniCtx.arc(b.x * scale, b.y * scale, 2, 0, Math.PI * 2);
+                miniCtx.fill();
+            });
+
+            // 蛇
+            snakes.forEach(s => {
+                if (s.isDead) return;
+                miniCtx.fillStyle = s.color;
+                miniCtx.beginPath();
+                miniCtx.arc(s.segments[0].x * scale, s.segments[0].y * scale, 3, 0, Math.PI * 2);
+                miniCtx.fill();
+            });
+        }
+
+        function animate() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // 鏡頭跟隨玩家
+            if (!isGameOver) {
+                camera.x = player.segments[0].x - canvas.width / 2;
+                camera.y = player.segments[0].y - canvas.height / 2;
+            }
+
+            drawGrid();
+
+            // 繪製食物
+            foods.forEach(f => {
+                if (f.x > camera.x - 50 && f.x < camera.x + canvas.width + 50 &&
+                    f.y > camera.y - 50 && f.y < camera.y + canvas.height + 50) {
+                    ctx.fillStyle = f.color;
+                    ctx.beginPath();
+                    ctx.arc(f.x - camera.x, f.y - camera.y, f.r, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            });
+
+            // 繪製炸彈
+            bombs.forEach(b => {
+                if (b.x > camera.x - 100 && b.x < camera.x + canvas.width + 100 &&
+                    b.y > camera.y - 100 && b.y < camera.y + canvas.height + 100) {
+                    // 炸彈本體
+                    ctx.fillStyle = '#000';
+                    ctx.beginPath();
+                    ctx.arc(b.x - camera.x, b.y - camera.y, 15, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.strokeStyle = '#ff4444';
+                    ctx.lineWidth = 2;
+                    ctx.stroke();
+                    // 引信火花
+                    ctx.fillStyle = '#ffaa00';
+                    ctx.beginPath();
+                    ctx.arc(b.x - camera.x + 10, b.y - camera.y - 10, 4 + Math.sin(Date.now()/50)*2, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            });
+
+            // 更新與繪製粒子
+            for (let i = particles.length - 1; i >= 0; i--) {
+                particles[i].update();
+                particles[i].draw();
+                if (particles[i].life <= 0) particles.splice(i, 1);
+            }
+
+            // 更新與繪製所有蛇
+            let aliveAI = 0;
+            snakes.forEach(s => {
+                s.update();
+                s.draw();
+                if (s.isAI && !s.isDead) aliveAI++;
+            });
+
+            // 更新 UI
+            document.getElementById('score').innerText = `長度: ${Math.floor(player.score)}`;
+            document.getElementById('ai-count').innerText = `對手: ${aliveAI}`;
+
+            drawMinimap();
+
+            requestAnimationFrame(animate);
+        }
+
+        // 事件監聽
+        window.addEventListener('mousemove', (e) => {
+            mouse.x = e.clientX;
+            mouse.y = e.clientY;
+        });
+
+        window.addEventListener('keydown', (e) => {
+            if (e.code === 'Space') isBoosting = true;
+        });
+
+        window.addEventListener('keyup', (e) => {
+            if (e.code === 'Space') isBoosting = false;
+        });
+
+        window.addEventListener('resize', resize);
+
+        // 啟動遊戲
+        window.onload = init;
+
+    </script>
+</body>
+</html>
